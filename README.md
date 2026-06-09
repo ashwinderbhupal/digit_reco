@@ -4,8 +4,8 @@ A portfolio-grade handwritten-digit recogniser built around a **softmax
 regression (multinomial logistic regression) model implemented entirely in
 NumPy** — no deep-learning framework touches the core model's forward pass,
 loss, or gradients. PyTorch equivalents (a linear softmax model and a small CNN)
-are included purely as benchmarks, and two OpenCV demos let you draw or show a
-digit and watch it get classified live.
+are included purely as benchmarks, and two OpenCV demos let you **draw a digit in
+the air** or show one to the webcam and watch it get classified live.
 
 The project deliberately favours **clean architecture, correctness, and
 documentation** over raw accuracy. The single most important artefact is the
@@ -14,7 +14,7 @@ hand-derived backprop is correct.
 
 ![demo placeholder](assets/demo.gif)
 
-> _Replace `assets/demo.gif` with a screen recording of the drawing canvas._
+> _Replace `assets/demo.gif` with a screen recording of the air-drawing canvas._
 
 ---
 
@@ -28,9 +28,11 @@ hand-derived backprop is correct.
 - 🔬 **Apples-to-apples comparison** — the same test split scored by the NumPy
   model, a PyTorch softmax model, and a small CNN, with a confusion matrix and
   per-class precision/recall.
-- 🎥 **Two OpenCV demos** — a mouse drawing canvas and a live webcam mode, both
-  using MNIST-faithful preprocessing (bounding box → 20×20 fit → centre-of-mass
-  centering) so live accuracy actually holds up.
+- 🎥 **Two OpenCV demos** — an **air-drawing** canvas (trace a digit in the air
+  with a coloured object or your fingertip) and a live webcam mode, both using
+  MNIST-faithful preprocessing (bounding box → 20×20 fit → centre-of-mass
+  centering → stroke dilation → blur) so live accuracy actually holds up. A
+  toggleable **debug view** shows the exact 28×28 image the model sees.
 - 🛠️ **Engineering hygiene** — typed, documented, PEP 8 code in an installable
   `src/` package, an `argparse` CLI with subcommands, logging, and a `pytest`
   suite.
@@ -51,7 +53,7 @@ digit_reco/
 │   ├── logging_utils.py   # centralised logging config
 │   ├── cli.py             # `digitrec` CLI (train/evaluate/draw/webcam)
 │   └── demos/
-│       ├── draw.py        # mouse drawing-canvas demo
+│       ├── airdraw.py     # air-drawing demo (colour / fingertip tracking)
 │       └── webcam.py      # live webcam demo
 ├── tests/                 # gradient check, softmax stability, data, preprocess
 ├── models/                # saved weights (.npz / .pt)
@@ -75,6 +77,10 @@ source .venv/bin/activate
 
 # 2. Install the package (editable) and its dependencies
 pip install -e .
+
+# Optional: fingertip tracking for the air-drawing demo (MediaPipe).
+# The colour tracker works without this; install the extra only for `--tracker hand`.
+pip install -e .[hand]
 
 # Or install just the pinned requirements
 pip install -r requirements.txt
@@ -115,13 +121,50 @@ writes `results/evaluation.json` and `results/evaluation.txt`.
 
 ### Demos
 
-```bash
-# Mouse drawing canvas (draw, press 'p' to predict, 'c' to clear, 'q' to quit)
-digitrec draw --backend numpy
+#### Air-drawing (`draw`)
 
-# Live webcam (show a digit in the box; 'f' to freeze, 'q' to quit)
+Draw a digit **in the air** in front of the webcam and trace its path onto a
+canvas. By default the pointer is a **brightly coloured object** (a cap, marker
+tip, or sticky note) tracked by HSV colour. Optionally track your **index
+fingertip** with MediaPipe instead.
+
+```bash
+# Colour tracking (default). Add --calibrate to tune the HSV range live.
+digitrec draw --backend numpy --calibrate
+
+# Pass an explicit HSV range instead of calibrating (H in 0–179, S/V in 0–255)
+digitrec draw --backend numpy --lower-hsv 35,80,80 --upper-hsv 85,255,255
+
+# Fingertip tracking via MediaPipe (needs `pip install -e .[hand]`;
+# falls back to colour tracking if MediaPipe is unavailable)
+digitrec draw --backend torch-cnn --tracker hand
+```
+
+Controls: **Space** toggles the pen up/down (reposition without drawing), **`p`**
+or **Enter** predicts, **`c`** clears, **`d`** toggles the debug view, **`q`**
+quits.
+
+> **Tip — calibration.** For colour tracking, run with `--calibrate` and adjust
+> the six HSV sliders until *only* your object shows up white in the mask
+> preview, then press **Enter**. Bright, saturated objects under even lighting
+> track best.
+
+#### Live webcam (`webcam`)
+
+```bash
+# Show a digit (dark ink on light paper) in the box
 digitrec webcam --backend torch-cnn
 ```
+
+Controls: **`f`** freezes the prediction (for screenshots), **`d`** toggles the
+debug view, **`q`** quits.
+
+#### Debug view
+
+Both demos have a **`d`** toggle that shows the actual **28×28 image fed to the
+model**, upscaled beside the live feed. If a digit is misread, this is the
+fastest way to see why — you'll see immediately whether it's off-centre, too
+thin, inverted, or badly cropped.
 
 Any subcommand accepts `-v/--verbose` for debug logging and `--data-dir` to
 override the MNIST cache location.
@@ -205,11 +248,25 @@ ignores both, so a model trained on MNIST sees out-of-distribution inputs at dem
 time and accuracy collapses. The pipeline in
 [`preprocess.py`](src/digitrec/preprocess.py) reproduces these steps:
 
-1. Convert to grayscale and threshold (Otsu).
-2. Find the digit's bounding box from the largest contour.
-3. Aspect-preserving resize so the longer side is 20 px.
-4. Paste into a 28×28 canvas.
-5. Shift by the centre-of-mass offset so the digit is centred like MNIST.
+1. Convert to grayscale and threshold (Otsu) to white-on-black (invert if the
+   source is dark ink on light paper).
+2. Optionally **dilate** the strokes — an air-drawn trail is thinner than an
+   MNIST pen stroke, so thickening it closes the train/serve gap.
+3. Find the digit's bounding box from the largest contour and crop tightly.
+4. Aspect-preserving resize so the longer side is 20 px.
+5. Paste into a 28×28 canvas.
+6. Shift by the centre-of-mass offset so the digit is centred like MNIST — the
+   single biggest fix for live accuracy.
+7. Optionally apply a light **Gaussian blur** to anti-alias the strokes, then
+   normalise to `[0, 1]` (the same `/255` scaling used in training).
+
+The `draw` and `webcam` demos pass slightly different options into this one
+pipeline (the air-drawing trail is already clean and binary, so it is dilated and
+blurred; the webcam frame is thresholded from the raw image), but both end at the
+identical MNIST-style 28×28 tensor. A regression test
+([`test_pipeline_mnist.py`](tests/test_pipeline_mnist.py)) feeds real MNIST test
+images back through the pipeline and confirms the trained model still classifies
+them — i.e. the pipeline is label-preserving on already-MNIST-formatted input.
 
 ---
 
@@ -227,8 +284,12 @@ The suite covers:
   invariance, and loss-decreases-during-training sanity checks.
 - **`test_data.py`** — IDX parsing round-trips and split shapes/normalisation
   (no network access required).
-- **`test_preprocess.py`** — centre-of-mass centering and the 20×20 fit
-  contract.
+- **`test_preprocess.py`** — centre-of-mass centering, the 20×20 fit contract,
+  and the stroke-dilation / blur options.
+- **`test_pipeline_mnist.py`** — the preprocessing pipeline is label-preserving
+  on real MNIST digits (skips if the data/model are absent).
+- **`test_airdraw.py`** — the air-drawing colour pointer tracker (no camera
+  required).
 
 ---
 

@@ -82,12 +82,15 @@ def preprocess_digit(
     *,
     invert: bool = True,
     already_binary: bool = False,
+    dilate_iterations: int = 0,
+    blur_sigma: float = 0.0,
 ) -> np.ndarray | None:
     """Turn a raw digit image into a normalised 28x28 ``float32`` array.
 
-    The pipeline is: grayscale -> Otsu threshold -> largest-contour bounding box
-    -> aspect-preserving resize into a 20x20 box -> paste into 28x28 -> centre by
-    centre of mass. The output matches MNIST's ``[0, 1]`` white-on-black format.
+    The pipeline is: grayscale -> threshold (Otsu, white-on-black) -> optional
+    stroke dilation -> largest-contour bounding box -> aspect-preserving resize
+    into a 20x20 box -> paste into 28x28 -> centre by centre of mass -> optional
+    Gaussian blur. The output matches MNIST's ``[0, 1]`` white-on-black format.
 
     Args:
         image: Input image. May be color ``(H, W, 3)`` or grayscale ``(H, W)``.
@@ -95,7 +98,13 @@ def preprocess_digit(
             the source is dark-digit-on-light-paper (webcam); the drawing canvas
             already provides white-on-black and passes ``invert=False``.
         already_binary: If ``True`` skip Otsu and treat non-zero pixels as
-            foreground (useful for the synthetic drawing canvas).
+            foreground (useful for synthetic canvases like the air-drawing trail).
+        dilate_iterations: If ``> 0`` thicken the foreground strokes with a 3x3
+            dilation before normalisation. Air-drawn trails are often thinner
+            than an MNIST pen stroke; thickening them closes the train/serve gap.
+        blur_sigma: If ``> 0`` apply a Gaussian blur (this ``sigma``) to the final
+            28x28 image, softening hard edges to mimic MNIST's anti-aliased
+            strokes. ``0`` leaves the image untouched.
 
     Returns:
         A ``(28, 28)`` ``float32`` array in ``[0, 1]``, or ``None`` if no digit
@@ -115,6 +124,11 @@ def preprocess_digit(
         # white-on-black depending on the source.
         flag = cv2.THRESH_BINARY_INV if invert else cv2.THRESH_BINARY
         _, mask = cv2.threshold(gray, 0, 255, flag + cv2.THRESH_OTSU)
+
+    if dilate_iterations > 0:
+        # Thicken thin strokes (e.g. an air-drawn trail) towards MNIST pen width.
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        mask = cv2.dilate(mask, kernel, iterations=dilate_iterations)
 
     bbox = _largest_contour_bbox(mask)
     if bbox is None:
@@ -138,6 +152,12 @@ def preprocess_digit(
     canvas[off_y : off_y + new_h, off_x : off_x + new_w] = resized.astype(np.float32)
 
     centered = center_of_mass_shift(canvas)
+
+    if blur_sigma > 0:
+        # A light blur anti-aliases the strokes so live input looks like the
+        # soft-edged MNIST training digits rather than hard binary blobs.
+        centered = cv2.GaussianBlur(centered, (0, 0), sigmaX=blur_sigma)
+
     centered = np.clip(centered / 255.0, 0.0, 1.0)
     return centered.astype(np.float32)
 

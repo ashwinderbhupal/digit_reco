@@ -4,14 +4,15 @@ Subcommands
 -----------
 * ``train``    -- train the NumPy softmax model and/or the PyTorch baselines.
 * ``evaluate`` -- evaluate saved models on the MNIST test split and save a report.
-* ``draw``     -- launch the interactive drawing-canvas demo.
+* ``draw``     -- launch the air-drawing demo (draw a digit in the air).
 * ``webcam``   -- launch the live webcam demo.
 
 Examples::
 
     digitrec train --models all --epochs 30
     digitrec evaluate --models all
-    digitrec draw --backend numpy
+    digitrec draw --backend numpy --tracker color --calibrate
+    digitrec draw --backend torch-cnn --tracker hand
     digitrec webcam --backend torch-cnn
 """
 
@@ -149,14 +150,32 @@ def _cmd_evaluate(args: argparse.Namespace) -> None:
 # draw / webcam
 # --------------------------------------------------------------------------- #
 def _cmd_draw(args: argparse.Namespace) -> None:
-    from .demos import draw
+    import cv2
+
+    from .demos import airdraw
     from .predictor import Predictor
 
     path = _BACKEND_TO_PATH[args.backend]
     if not path.exists():
         logger.error("Model not found at %s; run `digitrec train` first.", path)
         return
-    draw.run(Predictor.from_path(args.backend, path))
+
+    lower, upper = args.lower_hsv, args.upper_hsv
+    if args.calibrate:
+        cap = cv2.VideoCapture(args.camera)
+        if not cap.isOpened():
+            logger.error("Could not open webcam at index %d", args.camera)
+            return
+        lower, upper = airdraw.calibrate_color(cap, lower, upper)
+        cap.release()
+        cv2.destroyAllWindows()
+
+    tracker = airdraw.make_tracker(args.tracker, lower_hsv=lower, upper_hsv=upper)
+    airdraw.run(
+        Predictor.from_path(args.backend, path),
+        tracker=tracker,
+        camera_index=args.camera,
+    )
 
 
 def _cmd_webcam(args: argparse.Namespace) -> None:
@@ -180,6 +199,20 @@ def _expand_models(value: str) -> set[str]:
     if value == "torch":
         return {"torch-softmax", "torch-cnn"}
     return {value}
+
+
+def _parse_hsv(value: str) -> tuple[int, int, int]:
+    """Parse a ``"H,S,V"`` string into an integer triple (H in [0, 179])."""
+    parts = value.split(",")
+    if len(parts) != 3:
+        raise argparse.ArgumentTypeError("HSV must be 'H,S,V' (e.g. 35,80,80)")
+    try:
+        h, s, v = (int(p) for p in parts)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("HSV components must be integers") from exc
+    if not (0 <= h <= 179 and 0 <= s <= 255 and 0 <= v <= 255):
+        raise argparse.ArgumentTypeError("H in [0,179], S/V in [0,255]")
+    return h, s, v
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -222,12 +255,32 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_eval.set_defaults(func=_cmd_evaluate)
 
-    # draw
-    p_draw = sub.add_parser("draw", help="Interactive mouse drawing demo.")
+    # draw (air-drawing)
+    p_draw = sub.add_parser(
+        "draw",
+        help="Air-drawing demo: draw a digit in the air via the webcam.",
+    )
     p_draw.add_argument(
         "--backend", default="numpy",
         choices=["numpy", "torch-softmax", "torch-cnn"],
     )
+    p_draw.add_argument(
+        "--tracker", default="color", choices=["color", "hand"],
+        help="Pointer tracker: 'color' (HSV blob) or 'hand' (MediaPipe fingertip).",
+    )
+    p_draw.add_argument(
+        "--lower-hsv", type=_parse_hsv, default=(35, 80, 80),
+        help="Lower HSV bound 'H,S,V' for the colour tracker (default: 35,80,80).",
+    )
+    p_draw.add_argument(
+        "--upper-hsv", type=_parse_hsv, default=(85, 255, 255),
+        help="Upper HSV bound 'H,S,V' for the colour tracker (default: 85,255,255).",
+    )
+    p_draw.add_argument(
+        "--calibrate", action="store_true",
+        help="Tune the colour range with live trackbars before drawing.",
+    )
+    p_draw.add_argument("--camera", type=int, default=0, help="Camera device index.")
     p_draw.set_defaults(func=_cmd_draw)
 
     # webcam

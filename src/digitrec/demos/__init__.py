@@ -1,5 +1,5 @@
-"""Interactive OpenCV demos: a mouse drawing canvas and a webcam predictor."""
+"""Interactive OpenCV demos: an air-drawing canvas and a webcam predictor."""
 
 from __future__ import annotations
 
-__all__ = ["draw", "webcam"]
+__all__ = ["airdraw", "webcam"]

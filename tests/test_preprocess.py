@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import cv2
 import numpy as np
 
 from digitrec.data import IMAGE_SIZE
@@ -87,6 +88,34 @@ def test_preprocess_inverts_dark_on_light() -> None:
     assert out is not None
     # The stroke (now foreground) should be the bright region.
     assert out.max() > 0.5
+
+
+def test_preprocess_dilate_thickens_strokes() -> None:
+    """``dilate_iterations`` should grow the foreground area of thin strokes.
+
+    A square outline fixes the bounding box, so thickening the strokes increases
+    the normalised foreground area instead of just growing the digit (which the
+    20x20 fit would cancel out) -- the realistic air-drawing case.
+    """
+    raw = np.zeros((120, 120), dtype=np.uint8)
+    cv2.rectangle(raw, (20, 20), (100, 100), 255, thickness=3)  # thin-walled box
+
+    thin = preprocess_digit(raw, invert=False, dilate_iterations=0)
+    thick = preprocess_digit(raw, invert=False, dilate_iterations=3)
+    assert thin is not None and thick is not None
+    assert (thick > 0.1).sum() > (thin > 0.1).sum()
+
+
+def test_preprocess_blur_softens_edges() -> None:
+    """A non-zero ``blur_sigma`` introduces intermediate gray (anti-aliased) values."""
+    raw = np.zeros((80, 80), dtype=np.uint8)
+    _draw_block(raw, top=20, left=20, size=40)
+
+    blurred = preprocess_digit(raw, invert=False, blur_sigma=1.0)
+    assert blurred is not None
+    # Anti-aliasing yields partial-intensity pixels strictly between 0 and 1.
+    mid = (blurred > 0.05) & (blurred < 0.95)
+    assert mid.any()
 
 
 def test_to_model_input_shapes() -> None:

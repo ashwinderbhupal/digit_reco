@@ -26,6 +26,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "pytest-cov"]
+# Optional fingertip tracking for the air-drawing demo (`--tracker hand`).
+# The colour tracker works without this; install with `pip install -e .[hand]`.
+hand = ["mediapipe>=0.10"]
 
 [project.scripts]
 digitrec = "digitrec.cli:main"

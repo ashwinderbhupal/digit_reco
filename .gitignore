@@ -16,6 +16,7 @@ data/*.gz
 data/*.npz
 models/*.npz
 models/*.pt
+models/*.task
 results/*.json
 results/*.txt
 
