@@ -106,6 +106,22 @@ def test_preprocess_dilate_thickens_strokes() -> None:
     assert (thick > 0.1).sum() > (thin > 0.1).sum()
 
 
+def test_preprocess_adaptive_recovers_faint_stroke() -> None:
+    """Adaptive thresholding should recover a low-contrast stroke Otsu may drop."""
+    # A faint stroke (value 150) on off-white paper (value 220): the low-contrast
+    # pencil-on-paper input the webcam demo sees. Use the same options the webcam
+    # path uses (adaptive + a stroke dilation).
+    raw = np.full((120, 120), 220, dtype=np.uint8)
+    cv2.line(raw, (60, 25), (60, 95), 150, thickness=8)
+
+    out = preprocess_digit(raw, invert=True, adaptive=True, dilate_iterations=1)
+    assert out is not None
+    assert out.shape == (IMAGE_SIZE, IMAGE_SIZE)
+    # The stroke must come through as bright foreground after normalisation.
+    assert out.max() > 0.5
+    assert (out > 0.1).sum() > 5
+
+
 def test_preprocess_blur_softens_edges() -> None:
     """A non-zero ``blur_sigma`` introduces intermediate gray (anti-aliased) values."""
     raw = np.zeros((80, 80), dtype=np.uint8)

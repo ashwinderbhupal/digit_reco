@@ -82,26 +82,33 @@ def preprocess_digit(
     *,
     invert: bool = True,
     already_binary: bool = False,
+    adaptive: bool = False,
     dilate_iterations: int = 0,
     blur_sigma: float = 0.0,
 ) -> np.ndarray | None:
     """Turn a raw digit image into a normalised 28x28 ``float32`` array.
 
-    The pipeline is: grayscale -> threshold (Otsu, white-on-black) -> optional
-    stroke dilation -> largest-contour bounding box -> aspect-preserving resize
-    into a 20x20 box -> paste into 28x28 -> centre by centre of mass -> optional
-    Gaussian blur. The output matches MNIST's ``[0, 1]`` white-on-black format.
+    The pipeline is: grayscale -> threshold (Otsu or adaptive, white-on-black) ->
+    optional stroke dilation -> largest-contour bounding box -> aspect-preserving
+    resize into a 20x20 box -> paste into 28x28 -> centre by centre of mass ->
+    optional Gaussian blur. The output matches MNIST's ``[0, 1]`` white-on-black
+    format.
 
     Args:
         image: Input image. May be color ``(H, W, 3)`` or grayscale ``(H, W)``.
         invert: If ``True`` invert intensities after thresholding. Use this when
             the source is dark-digit-on-light-paper (webcam); the drawing canvas
             already provides white-on-black and passes ``invert=False``.
-        already_binary: If ``True`` skip Otsu and treat non-zero pixels as
+        already_binary: If ``True`` skip thresholding and treat non-zero pixels as
             foreground (useful for synthetic canvases like the air-drawing trail).
+        adaptive: If ``True`` use Gaussian adaptive thresholding instead of a
+            single global Otsu cutoff, then clean the mask with a morphological
+            open + close. This recovers faint or unevenly-lit strokes (e.g. a
+            thin pencil digit on off-white paper) that a global threshold drops.
         dilate_iterations: If ``> 0`` thicken the foreground strokes with a 3x3
-            dilation before normalisation. Air-drawn trails are often thinner
-            than an MNIST pen stroke; thickening them closes the train/serve gap.
+            dilation before normalisation. Air-drawn trails and thin pencil
+            strokes are often thinner than an MNIST pen stroke; thickening them
+            closes the train/serve gap.
         blur_sigma: If ``> 0`` apply a Gaussian blur (this ``sigma``) to the final
             28x28 image, softening hard edges to mimic MNIST's anti-aliased
             strokes. ``0`` leaves the image untouched.
@@ -118,6 +125,21 @@ def preprocess_digit(
 
     if already_binary:
         mask = (gray > 0).astype(np.uint8) * 255
+    elif adaptive:
+        # Adaptive thresholding compares each pixel to its local neighbourhood,
+        # so a faint stroke that is only slightly darker than the paper around it
+        # still registers -- unlike a single global Otsu cutoff that keeps just
+        # the darkest fragment under low contrast or uneven light.
+        flag = cv2.THRESH_BINARY_INV if invert else cv2.THRESH_BINARY
+        block = max(11, (min(gray.shape) // 8) | 1)  # odd window, scales w/ image
+        mask = cv2.adaptiveThreshold(
+            gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, flag, block, 10
+        )
+        # Adaptive masks also flag fine texture/edges: open to drop speckle, then
+        # close to reconnect a thin stroke that got broken into pieces.
+        k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k)
     else:
         # Otsu finds a data-driven threshold; THRESH_BINARY_INV makes the dark
         # ink the foreground when scanning paper, then optional invert restores

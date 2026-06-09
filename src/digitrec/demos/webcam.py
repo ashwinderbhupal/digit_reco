@@ -68,10 +68,14 @@ def run(predictor: Predictor, camera_index: int = 0) -> None:
             roi = frame[y0:y1, x0:x1]
 
             if not frozen:
-                # Webcam digits are dark ink on light paper -> invert=True. A
-                # light blur softens the hard threshold edges towards MNIST's
-                # anti-aliased strokes.
-                processed = preprocess_digit(roi, invert=True, blur_sigma=0.8)
+                # Webcam digits are dark ink on light paper -> invert=True.
+                # Adaptive thresholding copes with uneven light and faint pencil
+                # strokes; dilation thickens thin strokes towards MNIST pen width
+                # and a light blur softens edges to match MNIST anti-aliasing.
+                processed = preprocess_digit(
+                    roi, invert=True, adaptive=True,
+                    dilate_iterations=1, blur_sigma=0.8,
+                )
                 if processed is not None:
                     label, probs = predictor.predict(processed)
                     confidence = float(probs[label])
